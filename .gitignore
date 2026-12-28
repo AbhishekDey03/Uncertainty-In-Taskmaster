@@ -1,0 +1,11 @@
+# OS / editor / Python clutter
+.DS_Store
+__pycache__/
+.ipynb_checkpoints/
+*.pyc
+
+# Optional browsing export and raw data
+*.csv
+*.sha256
+*.zip
+*.db
