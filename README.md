@@ -5,18 +5,22 @@ How much of Taskmaster is skill, and how much is luck, chaos and Greg's mood?
 - Estimate each contestant's ability in several different ways, drawing from GLMMs, and other modelling techniques (TBD).
 - Turn those into a few independent estimates of how much of the show is skill.
 - Use item response theory, entropy and disqualification rates to find out which tasks are mostly noise, and why.
+- Bring it all together in a dashboard, with a page for each question.
 
 This repo has the build script for the dataset I built for it, plus the notebooks where I work through it.
 
-The dataset covers **Taskmaster UK, Series 1–16**: 16 series, 142 episodes, 80 contestants, 787 tasks and
-3,818 individual task results. Alongside the points it has:
+The dataset covers **Taskmaster UK, Series 1–20**: 20 series, 182 episodes, 100 contestants, 994 tasks and
+4,840 individual task results. Alongside the points it has:
 
 - the task briefs
 - what each contestant actually did
-- raw measurements, like times and distances
 - task types
 - contestant age and gender
-- every logged swear word
+- raw measurements, like times and distances (Series 1–16)
+- every logged swear word (Series 1–16)
+
+The Series 1–16 columns come from a source that stops there, so analyses that use them filter on
+`series <= 16`. [Data/SOURCES.md](Data/SOURCES.md#why-it-stops-at-series-20-and-why-some-columns-stop-at-16) explains why.
 
 ## Getting started
 
@@ -46,27 +50,31 @@ Data/
   DATA_DICTIONARY.md     what each table and column means
 scripts/
   build_dataset.py       rebuilds Data/main/ from Data/raw/
-EDA.ipynb                exploration notebook
+simple_questions.ipynb   simple questions first: episode wins, swearing, ties, edit order, scoring rules
+plot_style.py            the shared look for every plot (colours, font, sizes)
 ```
 
 ## Rebuilding it
 
-Everything in `Data/main/` is produced by one script. I never edit the files by hand.
+The data itself isn't in this repo; one script builds all of it. I never edit the files by hand.
 
 ```
-python scripts/build_dataset.py --check
+python scripts/build_dataset.py          # build Data/main/
+python scripts/build_dataset.py --check  # build in memory and compare with the checksums
 ```
 
-The `--check` flag:
+The script:
 
-- checks each source file in `Data/raw/` against a fixed SHA-256, downloading it first if it's
-  missing
+- downloads the two database files into `Data/raw/` and checks each against a fixed SHA-256
+- rebuilds the Wikidata snapshot from the exact item revisions listed in
+  [scripts/wikidata_pins.json](scripts/wikidata_pins.json), so it comes out the same every time
 - applies the [cleaning rules](Data/CLEANING_RULES.md)
-- confirms the output is byte-for-byte identical to [Data/main/MANIFEST.sha256](Data/main/MANIFEST.sha256)
+- with `--check`, confirms the output is byte-for-byte identical to [Data/main/MANIFEST.sha256](Data/main/MANIFEST.sha256)
 
-Drop `--check` to rewrite the outputs instead. It only needs `pandas` and `numpy`.
+It only needs `pandas` and `numpy`.
 
-One warning: taskmaster.info, the main source, is shutting down at the end of 2026, so after that the copy in `Data/raw/` is the only one.
+One warning: taskmaster.info, the main source, shuts down at the end of 2026. After that the script falls back to the
+Internet Archive's copy of the file, and only uses it if the checksum matches.
 
 ## Sources and licence
 
@@ -78,8 +86,6 @@ The data comes from three places, all covered in more detail in [Data/SOURCES.md
 
 taskmaster.info's successor site is licensed [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), and I'm treating TdlM as non-commercial too. So this dataset is for **non-commercial use only**, shared under CC BY-NC-SA 4.0 with credit to the sources above.
 
-The plotting helpers in [pystatlas.py](pystatlas.py) are adapted from [PyStatlas](https://github.com/warint/pystatlas) by Thierry Warin (MIT License); the licence notice and the gallery chart behind each function are in the file.
-
 Taskmaster is © Avalon Television. This is an unofficial fan project and isn't affiliated with or endorsed by Avalon or Channel 4.
 
-**Use of AI.** I chose the sources and set every cleaning rule myself. I used Claude Opus 5.5 to write the build script, adapt any used PyStatlas plotting functions, and draft the documentation for the data and sources. In the analysis, I chose the questions and mathematical methods, checked each step against the data, and wrote the conclusions myself. All model explanations are my own, and I am open to discussing any other methods.
+**Use of AI.** I chose the sources and set every cleaning rule myself. I used Claude Opus 5.5 to write the build script and the shared plot style, and to draft the documentation for the data and sources. In the analysis, I chose the questions and mathematical methods, checked each step against the data, and wrote the conclusions myself. All model explanations are my own, and I am open to discussing any other methods.

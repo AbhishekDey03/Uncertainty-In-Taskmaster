@@ -1,9 +1,13 @@
 """
-Rebuild the Taskmaster UK Series 1–16 analysis dataset from its sources, exactly.
+Rebuild the Taskmaster UK Series 1–20 analysis dataset from its sources, exactly.
 
     python scripts/build_dataset.py              # fetch/verify sources, build Data/main/, write MANIFEST
     python scripts/build_dataset.py --check      # rebuild and confirm outputs match Data/main/MANIFEST.sha256
     python scripts/build_dataset.py --refresh-wikidata   # re-query Wikidata (changes the snapshot; see R0.3)
+
+Data/raw/ and Data/main/ aren't in the repo. On a fresh clone the script downloads the first two sources and
+rebuilds the Wikidata snapshot from the item revisions pinned in scripts/wikidata_pins.json (R0.3), so
+`--check` reproduces the published MANIFEST from nothing but this script.
     python scripts/build_dataset.py --export-tmidb       # also write every tmidb table as CSV, for browsing
 
 Every step is labelled with the rule it implements (R0.1, R3.4, ...). The rules, with their sources and
@@ -31,13 +35,17 @@ import numpy as np
 import pandas as pd
 
 RAW, OUT = "Data/raw", "Data/main"
-UA = {"User-Agent": "TaskmasterResearch/0.1 (non-commercial analysis)"}
+LAST_SERIES = 20       # R1.2
+LAST_TDLM_SERIES = 16  # R1.5: TdlM stops here; its columns are empty for later series
+UA = {"User-Agent": "UncertaintyInTaskmaster/0.2 (https://github.com/AbhishekDey03/Uncertainty-In-Taskmaster; non-commercial)"}
 
 # R0.1: every source is pinned to a URL and a SHA-256 checksum.
 SOURCES = {
     "tmidb": dict(
         path=f"{RAW}/tmidb.sql.zip",
         url="https://taskmaster.info/files/tmidb.sql.zip",
+        # taskmaster.info closes at the end of 2026; the checksum decides whether an archived copy is the same file
+        mirrors=["https://web.archive.org/web/20261207223104id_/https://taskmaster.info/files/tmidb.sql.zip"],
         sha256="2ab22c535912811af1a9aae79d3a68cedcf7f646d499476d971fd3b9bb66d702"),
     "tdlm": dict(
         path=f"{RAW}/tdlm_taskmaster.db",
@@ -46,8 +54,8 @@ SOURCES = {
         sha256="0e88160cad339a2b046d7761ac0830374e6d6f7202529539a5e5535d66280663"),
     "wikidata": dict(
         path=f"{RAW}/wikidata_uk_contestants.csv",
-        url=None,  # built by query_wikidata() below (R0.3)
-        sha256="7312d6792f9187418b2597ed4b71497ff723c5e9b138b424d273f2dd6fbfb391"),
+        url=None,  # built by query_wikidata() below, from the revisions in PINS (R0.3)
+        sha256="2e96955647faaac85fd62b253f1875be7649b1cf3c4687767d576a3af6c1f92d"),
 }
 
 # R2.3: TdlM tasks from the S16 finale had no TMI id yet; matched by hand on series, episode, order and title.
@@ -57,8 +65,14 @@ WIKI_TITLE_OVERRIDES = {"Stevie Martin": "Stevie Martin"}
 WIKIDATA_LABELS = {
     "Q6581097": "male", "Q6581072": "female", "Q48270": "non-binary",
     "Q1052281": "trans woman", "Q2449503": "trans man",
+    "Q12964198": "genderqueer", "Q18116794": "genderfluid", "Q1097630": "agender",
     "Q3039938": "right-handed", "Q789447": "left-handed", "Q3029952": "ambidextrous",
 }
+# R5.1: the gender someone identifies with now. Trans women and men are women and men; every non-binary identity is
+# "non-binary", which gender comparisons leave out.
+GENDER = {"male": "man", "female": "woman", "trans woman": "woman", "trans man": "man", "non-binary": "non-binary",
+          "genderqueer": "non-binary", "genderfluid": "non-binary", "agender": "non-binary"}
+PINS = "scripts/wikidata_pins.json"  # R0.3: Wikidata item + revision per contestant, and the snapshot date
 TMIDB_TABLES = ["seasons", "episodes", "tasks", "task_points", "task_briefs", "people", "attempts",
                 "episode_points", "episode_points_official", "season_points_official"]
 
@@ -72,17 +86,30 @@ def sha256(path):
     return h.hexdigest()
 
 
-def fetch(name):
-    """R0.1: use the local copy if present, otherwise download; abort if the checksum differs."""
+def fetch(name, tm=None):
+    """R0.1: use the local copy if present, otherwise download (trying mirrors in turn) or, for Wikidata,
+    rebuild from the pinned revisions; abort if the checksum differs."""
     s = SOURCES[name]
     if not os.path.exists(s["path"]):
-        if s["url"] is None:
-            sys.exit(f"{s['path']} is missing; rerun with --refresh-wikidata to rebuild it.")
-        print(f"downloading {name} from {s['url']}")
         os.makedirs(RAW, exist_ok=True)
-        with urllib.request.urlopen(urllib.request.Request(s["url"], headers=UA), timeout=300) as r, \
-                open(s["path"], "wb") as f:
-            f.write(r.read())
+        if s["url"] is None:
+            print(f"rebuilding {s['path']} from the revisions pinned in {PINS}")
+            query_wikidata(tm, pinned=True)
+        for url in [s["url"], *s.get("mirrors", [])] if s["url"] else []:
+            try:
+                print(f"downloading {name} from {url}")
+                with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300) as r:
+                    data = r.read()
+            except (urllib.error.URLError, TimeoutError) as e:
+                print(f"  failed: {e}")
+                continue
+            if hashlib.sha256(data).hexdigest() == s["sha256"]:
+                with open(s["path"], "wb") as f:
+                    f.write(data)
+                break
+            print("  checksum differs from the pinned file; trying the next source")
+        if not os.path.exists(s["path"]):
+            sys.exit(f"{name}: no source gave the pinned file (sha256 {s['sha256']}).")
     got = sha256(s["path"])
     if got != s["sha256"]:
         sys.exit(f"{name}: checksum mismatch\n  expected {s['sha256']}\n  got      {got}\n"
@@ -163,9 +190,11 @@ def _get_json(api, params, tries=5):
             time.sleep(int(e.headers.get("retry-after") or 0) or 10 * 2 ** k)
 
 
-def query_wikidata(tm):
+def query_wikidata(tm, pinned=False):
     """R0.3 / R2.4: snapshot P569 (date of birth), P21 (sex or gender) and P552 (handedness) for every
-    UK contestant, linked through the contestant's enwiki URL in tmidb (redirects followed)."""
+    UK contestant, linked through the contestant's enwiki URL in tmidb (redirects followed).
+    pinned=True reads each item at the revision in PINS instead, which reproduces the snapshot exactly;
+    otherwise the current items are read and PINS is rewritten to match."""
     people, points = tm["people"], tm["task_points"]
     uk = people[people.id.isin(points.loc[points.show_id == 1, "contestant_id"].unique())].copy()
     uk["enwiki"] = uk.wikipedia.str.rsplit("/wiki/", n=1).str[-1].map(
@@ -174,7 +203,13 @@ def query_wikidata(tm):
     titles = uk.enwiki.dropna().unique().tolist()
     chunks = lambda xs: (xs[i:i + 50] for i in range(0, len(xs), 50))
 
-    qid_of = {}
+    if pinned:
+        pins = json.load(open(PINS))
+        rev_of = {q: r for q, r in pins["revisions"].items()}
+        qid_of = {t: q for t, q in pins["qid_of_enwiki"].items()}
+        titles = []
+    else:
+        qid_of = {}
     for batch in chunks(titles):
         r = _get_json("https://en.wikipedia.org/w/api.php",
                       {"action": "query", "titles": "|".join(batch), "prop": "pageprops",
@@ -189,17 +224,32 @@ def query_wikidata(tm):
         time.sleep(1)
     uk["wikidata_qid"] = uk.enwiki.map(qid_of)
 
-    def ids(cl, p):
-        return [c["mainsnak"]["datavalue"]["value"]["id"] for c in cl.get(p, []) if c["mainsnak"]["snaktype"] == "value"]
+    def current(cl, p):
+        """R5.1: Wikidata's current statements only: deprecated ones (e.g. a gender assigned at birth) are dropped,
+        and if one is marked preferred, only the preferred ones count."""
+        cs = [c for c in cl.get(p, []) if c["rank"] != "deprecated" and c["mainsnak"]["snaktype"] == "value"]
+        return [c for c in cs if c["rank"] == "preferred"] or cs
 
-    rows = []
+    def ids(cl, p):
+        return [c["mainsnak"]["datavalue"]["value"]["id"] for c in current(cl, p)]
+
+    rows, ents_rev = [], {}
     for batch in chunks(uk.wikidata_qid.dropna().unique().tolist()):
-        ents = _get_json("https://www.wikidata.org/w/api.php",
-                         {"action": "wbgetentities", "ids": "|".join(batch), "props": "claims"})["entities"]
+        if pinned:
+            pages = _get_json("https://www.wikidata.org/w/api.php",
+                              {"action": "query", "prop": "revisions", "revids": "|".join(str(rev_of[q]) for q in batch),
+                               "rvprop": "ids|content", "rvslots": "main"})["query"]["pages"].values()
+            ents = {p["title"]: json.loads(p["revisions"][0]["slots"]["main"]["*"]) for p in pages}
+            ents = {q: ents[q] for q in batch}  # keep the order wbgetentities would give
+        else:
+            r = _get_json("https://www.wikidata.org/w/api.php",
+                          {"action": "wbgetentities", "ids": "|".join(batch), "props": "claims|info"})["entities"]
+            ents = r
         for qid, e in ents.items():
+            if not pinned:
+                ents_rev[qid] = e["lastrevid"]
             cl = e.get("claims", {})
-            dob = next((c["mainsnak"]["datavalue"]["value"] for c in cl.get("P569", [])
-                        if c["mainsnak"]["snaktype"] == "value"), None)
+            dob = next((c["mainsnak"]["datavalue"]["value"] for c in current(cl, "P569")), None)
             rows.append({"wikidata_qid": qid,
                          "dob": dob["time"].lstrip("+")[:10] if dob else None,
                          "dob_precision": dob["precision"] if dob else None,  # 11 day, 10 month, 9 year
@@ -208,8 +258,14 @@ def query_wikidata(tm):
         time.sleep(1)
     out = uk[["id", "name", "enwiki", "wikidata_qid"]].rename(columns={"id": "tmidb_id"}) \
         .merge(pd.DataFrame(rows), on="wikidata_qid", how="left")
-    out["retrieved"] = dt.date.today().isoformat()
+    out["retrieved"] = pins["retrieved"] if pinned else dt.date.today().isoformat()
     out.to_csv(SOURCES["wikidata"]["path"], index=False)
+    if pinned:
+        return
+    with open(PINS, "w") as f:
+        json.dump({"retrieved": out.retrieved.iat[0],
+                   "qid_of_enwiki": {t: q for t, q in sorted(qid_of.items())},
+                   "revisions": {q: ents_rev[q] for q in sorted(ents_rev)}}, f, indent=1)
     print(f"wikidata snapshot rewritten: sha256 {sha256(SOURCES['wikidata']['path'])} "
           f"(update SOURCES['wikidata'] and Data/SOURCES.md if you keep it)")
 
@@ -230,8 +286,9 @@ def build(tm, tdlm, wd):
 
     # ---------------------------------------------------------------- series (R1.1, R1.2, R5.4)
     seasons = tm["seasons"]
-    seasons = seasons[(seasons.show_id == 1) & seasons.title.str.fullmatch(r"Series ([1-9]|1[0-6])")].copy()
+    seasons = seasons[(seasons.show_id == 1) & seasons.title.str.fullmatch(r"Series \d+")].copy()
     seasons["series"] = seasons.title.str.extract(r"(\d+)").astype(int)
+    seasons = seasons[seasons.series <= LAST_SERIES]                                                       # R1.2
     t_series = q("SELECT id AS tdlm_series_id, TMI, studio_start FROM series")
     t_eps = q("SELECT id AS tdlm_episode_id, series AS tdlm_series_id, studio_date, TMI FROM episodes")
 
@@ -239,6 +296,9 @@ def build(tm, tdlm, wd):
         .rename(columns={"id": "season_id", "start_date": "air_start", "end_date": "air_end",
                          "winner_id_official": "champion_id"}) \
         .merge(t_series, left_on="season_id", right_on="TMI", how="left").drop(columns="TMI")  # R2.2
+    series["tdlm_series_id"] = series.tdlm_series_id.astype("Int64")
+    series["has_tdlm"] = series.series <= LAST_TDLM_SERIES                                                # R1.5
+    assert series.tdlm_series_id.notna().eq(series.has_tdlm).all()
     series["studio_start"] = series.studio_start.where(~series.studio_start.astype(str).str.contains(r"\?"))
     first_ep_studio = t_eps.dropna(subset=["studio_date"]).groupby("tdlm_series_id").studio_date.min()
     series["studio_date"] = series["studio_date_source"] = pd.Series(None, index=series.index, dtype=object)
@@ -256,6 +316,7 @@ def build(tm, tdlm, wd):
     eps["winner_ids"] = strip_pipes(eps.winner_ids_official.astype(str).replace("nan", np.nan))
     eps["n_episode_winners"] = eps.winner_ids.str.count(r"\|") + 1
     eps = eps.merge(t_eps[["tdlm_episode_id", "studio_date", "TMI"]], left_on="episode_id", right_on="TMI", how="left")
+    eps["tdlm_episode_id"] = eps.tdlm_episode_id.astype("Int64")
     eps["is_finale"] = eps.episode == eps.groupby("series").episode.transform("max")
     episodes = eps[["episode_id", "series", "episode", "title", "air_date", "studio_date", "is_finale",
                     "winner_ids", "n_episode_winners", "title_coiner_id", "tdlm_episode_id"]] \
@@ -286,7 +347,11 @@ def build(tm, tdlm, wd):
     tasks = tasks.merge(episodes[["episode_id", "series", "episode"]], on="episode_id") \
         .merge(brief, left_on="id", right_index=True, how="left") \
         .merge(t_tasks.drop(columns=["tags", "YT"]), left_on="id", right_on="TMI", how="left")         # R2.2
-    assert tasks.tdlm_task_id.notna().all()
+    tdlm_covered = tasks.series <= LAST_TDLM_SERIES                                                       # R1.5
+    assert tasks.tdlm_task_id.notna().eq(tdlm_covered).all()
+    tasks["tdlm_task_id"] = tasks.tdlm_task_id.astype("Int64")
+    for c in ["tag_hidden_rules", "tag_hidden_clues", "tag_novel_brief", "tag_greg", "tag_handly"]:
+        tasks[c] = tasks[c].astype("boolean").where(tdlm_covered)
     for c in ["noun_tags", "verb_tags", "descriptor_tags"]:
         tasks[c] = strip_pipes(tasks[c])
     flag_cols = ["creative_task", "mental_task", "physical_task", "social_task", "solo_task", "team_task",
@@ -313,13 +378,22 @@ def build(tm, tdlm, wd):
         .merge(wd[["tmidb_id", "wikidata_qid", "dob", "dob_precision", "gender"]].rename(
             columns={"dob": "dob_wikidata", "dob_precision": "dob_wikidata_precision"}),
             left_on="contestant_id", right_on="tmidb_id", how="left")
-    assert con.tdlm_person_id.notna().all() and con.gender.notna().all()
+    assert con.tdlm_person_id.notna().eq(con.series <= LAST_TDLM_SERIES).all() and con.gender.notna().all()  # R1.5
+    con[["tdlm_person_id", "seat"]] = con[["tdlm_person_id", "seat"]].astype("Int64")
+
+    genders = con.gender.str.split("|").map(lambda gs: {GENDER.get(g) for g in gs})                      # R5.1
+    con["gender"] = genders.map(lambda g: "non-binary" if "non-binary" in g else g.pop() if len(g) == 1 else None)
+    assert con.gender.notna().all()
 
     day = con.dob_wikidata_precision.eq(11)                                                               # R5.3
     con["dob"] = np.where(day, con.dob_wikidata, con.dob_tdlm)
     con["dob_source"] = np.where(day, "wikidata", np.where(con.dob_tdlm.notna(), "tdlm", "wikidata_partial"))
+    # R5.3: no exact day anywhere -> the middle of the month or year Wikidata gives; coarser than a year -> missing
     partial = con.dob.isna()
-    con.loc[partial, "dob"] = con.loc[partial, "dob_wikidata"].str.replace("-00", "-01")
+    mid = np.select([con.dob_wikidata_precision.eq(10), con.dob_wikidata_precision.eq(9)],
+                    [con.dob_wikidata.str[:7] + "-15", con.dob_wikidata.str[:4] + "-07-02"], None)
+    con.loc[partial, "dob"] = mid[partial]
+    con.loc[con.dob.isna(), "dob_source"] = pd.NA
     con["dob_years_disagree"] = (con.dob_wikidata.str[:4] != con.dob_tdlm.str[:4]).astype("boolean")
     con.loc[con.dob_tdlm.isna(), "dob_years_disagree"] = pd.NA
     con["age_at_studio"] = ((pd.to_datetime(con.studio_date) - pd.to_datetime(con.dob)).dt.days / 365.25).round(2)  # R5.5
@@ -328,7 +402,7 @@ def build(tm, tdlm, wd):
     contestants = con[["contestant_id", "name", "series", "seat", "gender", "hand", "dob", "dob_source",
                        "dob_wikidata", "dob_wikidata_precision", "dob_tdlm", "dob_years_disagree", "age_at_studio",
                        "career_tags", "series_points", "series_rank", "is_champion", "wikidata_qid",
-                       "tdlm_person_id"]].sort_values(["series", "seat"]).reset_index(drop=True)
+                       "tdlm_person_id"]].sort_values(["series", "seat", "contestant_id"]).reset_index(drop=True)
     assert contestants.groupby("series").size().eq(5).all()
     assert contestants.groupby("series").is_champion.sum().eq(1).all()
 
@@ -373,7 +447,7 @@ def build(tm, tdlm, wd):
         .merge(wide, on=key, how="left") \
         .merge(t_norm[key + ["rigid", "spread", "scale"]].rename(                                              # R6.4
             columns={"rigid": "tdlm_rigid", "spread": "tdlm_spread", "scale": "tdlm_scale"}), on=key, how="left")
-    sc["simultaneous"] = sc.performance_order.eq("0")                                                     # R6.1
+    sc["simultaneous"] = sc.performance_order.eq("0").astype("boolean").where(sc.series <= LAST_TDLM_SERIES)  # R6.1, R1.5
     sc["rank_in_task"] = sc.groupby("task_id").total_points.transform(rank_desc)
     sc["max_points_in_task"] = sc.groupby("task_id").total_points.transform("max")
     scores = sc.rename(columns={"base_points": "base", "adjustment_points": "adjustment",
@@ -383,10 +457,12 @@ def build(tm, tdlm, wd):
          "performance_order", "simultaneous", "n_objectives", *meas_cols, "tdlm_scale", "tdlm_rigid",
          "tdlm_spread", "attempt_description"]].sort_values(["series", "episode", "task_order", "contestant_id"]).reset_index(drop=True)
     assert not scores.duplicated(key).any()
-    sim = scores.groupby("task_id").simultaneous.agg(["any", "all"])                                     # R6.1
+    sim = scores.dropna(subset=["simultaneous"]).astype({"simultaneous": bool}) \
+        .groupby("task_id").simultaneous.agg(["any", "all"])                                              # R6.1
     assert (sim["any"] == sim["all"]).all()
-    tasks.insert(tasks.columns.get_loc("task_format") + 1, "live_simultaneous", tasks.task_id.map(sim["all"]))
-    assert not tasks[tasks.live_simultaneous].task_format.ne("live").any()
+    tasks.insert(tasks.columns.get_loc("task_format") + 1, "live_simultaneous",
+                 tasks.task_id.map(sim["all"]).astype("boolean"))
+    assert not tasks[tasks.live_simultaneous.fillna(False)].task_format.ne("live").any()
 
     # ---------------------------------------------------------------- episode_scores (R3.2–R3.5)
     ep_obs = tm["episode_points"].rename(columns={"total_points": "points_observed"})
@@ -441,7 +517,7 @@ def main():
     if args.refresh_wikidata:
         query_wikidata(tm)
     else:
-        fetch("wikidata")
+        fetch("wikidata", tm)
     wd = pd.read_csv(SOURCES["wikidata"]["path"])
 
     if args.export_tmidb:

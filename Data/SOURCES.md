@@ -10,7 +10,7 @@ I wanted. So I went looking for something more complete and ended up combining t
 | 2 | TdlM database, via [The Median Duck](https://github.com/bluevolvo87/themedianduck) | Swearing, measurements, performance order, handedness | Treated as non-commercial |
 | 3 | [Wikidata](https://www.wikidata.org/) | Dates of birth, gender | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |
 
-The exact files are in `Data/raw/`, pinned by checksum. [CLEANING_RULES.md](CLEANING_RULES.md)
+The build script downloads the exact files into `Data/raw/` and pins each one by checksum. [CLEANING_RULES.md](CLEANING_RULES.md)
 explains how they're combined. Since two of the three sources are non-commercial, the whole dataset
 is non-commercial.
 
@@ -44,8 +44,9 @@ dataset (silverdavi's, below):
 
 **Caveats.**
 - The site [has stopped updating and will go offline at the end of 2026](https://taskmaster.info/news.php?id=4).
-  Its content moved to [taskmaster.wiki](https://taskmaster.wiki/), which has no bulk download, so the
-  zip in `Data/raw/` may be the last copy.
+  Its content moved to [taskmaster.wiki](https://taskmaster.wiki/), which has no bulk download. The
+  [Internet Archive has the same zip](https://web.archive.org/web/20261207223104/https://taskmaster.info/files/tmidb.sql.zip)
+  (same checksum), and the build script falls back to it.
 - There's no licence on taskmaster.info itself. taskmaster.wiki, which was built from it, is
   [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), so I'm applying the same
   terms.
@@ -75,7 +76,7 @@ series, episode, person and task. So the two join exactly, with no fuzzy name ma
 gap is five tasks from the Series 16 finale, which I matched by hand.
 
 **Caveats.**
-- It stops at Series 16. That's the main reason the dataset does too (see below).
+- It stops at Series 16, so everything it provides is missing for Series 17–20 (see below).
 - The Median Duck's author notes that not every swear may have been logged.
 - No licence is stated, so I'm treating it as non-commercial.
 
@@ -89,8 +90,11 @@ read three properties:
 - [sex or gender (P21)](https://www.wikidata.org/wiki/Property:P21)
 - [handedness (P552)](https://www.wikidata.org/wiki/Property:P552)
 
-Values are stored exactly as Wikidata gives them, and nothing is guessed. The snapshot was taken
-on 27 December 2026 and lives in `Data/raw/` because Wikidata changes over time.
+Values are stored exactly as Wikidata gives them, and nothing is guessed. Where an item has more
+than one statement, I take the one Wikidata marks as current (preferred, never deprecated). For
+gender that means the gender each person identifies with now, never one assigned at birth. The snapshot was taken
+on 27 December 2026. Wikidata changes over time, so the build pins the exact revision of each
+item it read, and rebuilds the same snapshot from those.
 
 Wikidata and TdlM agree on gender for every contestant they both cover. Wikidata has no handedness
 for anyone, so that comes from TdlM. Dates of birth mostly agree, but a handful don't:
@@ -122,11 +126,15 @@ the original download in `Data/archive/kaggle_2023/` for reference.
 | [jquintus/castmaster](https://github.com/jquintus/castmaster) | Contestant line-ups and photos | Nothing I need |
 | [Taskmaster fan wiki](https://taskmaster.fandom.com/wiki/Taskmaster_Wiki) / [taskmaster.wiki](https://taskmaster.wiki/) | Everything, as web pages | No bulk download, and both block scripted access |
 
-## Why it stops at Series 16
+## Why it stops at Series 20, and why some columns stop at 16
 
-- **Series 17–20.** taskmaster.info covers them, but TdlM doesn't. Including them would mean
-  swearing, measurements, performance order and handedness all go missing for a quarter of the
-  data. I'd rather have one consistent set.
+- **Series 17–20.** taskmaster.info covers them completely: every task, every score, the task types
+  and the winners. TdlM doesn't, so swearing, measurements, performance order and handedness are
+  missing for them. At first I stopped at Series 16 to keep one consistent set. But most of what I
+  want to do (abilities, how much is skill, which tasks are noisy) only needs the scores and task
+  types, and four more series is a lot more data for that. So the dataset goes up to Series 20, and
+  the analyses that need TdlM stick to Series 1–16. taskmaster.info also has attempt records for
+  only a fifth of Series 19 and none of Series 20.
 - **Series 21–22.** No source I found has their per-task scores.
 - **The specials** (Champion of Champions, New Year's Treats). They use different formats and
   celebrity casts, and most are a single episode.

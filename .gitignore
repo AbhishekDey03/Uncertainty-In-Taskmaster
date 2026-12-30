@@ -9,3 +9,5 @@ __pycache__/
 *.sha256
 *.zip
 *.db
+# ...but keep the checksums, so a fresh clone can rebuild Data/main/ and --check it
+!Data/main/MANIFEST.sha256
